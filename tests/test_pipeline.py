@@ -92,7 +92,12 @@ def test_train_probes_builds_2d_truth_subspace_from_cached_polarity(synth_cache,
     Z = truth.transform(np.vstack([last_pool(x) for x in examples]))
     assert Z.shape[1] == 2
     assert (Z.std(axis=0) > 0.1).all()
-    assert "dim=2" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "dim=2" in out
+    # The §3 control baselines ran on the cached texts and were reported alongside.
+    assert "[text-only baseline]" in out
+    assert "[verbalized-confidence baseline]" in out
+    assert (probes_root / "baseline_text_synth.pkl").exists()
     # Every requested pooling probe was trained and saved.
     for method in ("mean", "max", "last", "attention", "cumulative"):
         assert (probes_root / f"pool_{method}_synth_L0.pkl").exists()

@@ -22,7 +22,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root on path
 
-from src.cache import ACTIVATIONS_ROOT, load_cached_layer, load_labels, load_polarity
+from src.baselines import TextOnlyBaseline, VerbalizedConfidenceBaseline
+from src.cache import (ACTIVATIONS_ROOT, load_cached_layer, load_labels,
+                       load_polarity, load_texts)
 from src.config import load_config
 from src.eval.metrics import auroc, recall_at_fpr, set_seed
 from src.probes import POOLING_METHODS, PooledProbe, TruthSubspaceProbe, last_pool
@@ -57,6 +59,22 @@ def main(argv=None) -> None:
           f"recall@{cfg.target_fpr:.0%}FPR={recall_at_fpr(scores, labels, cfg.target_fpr):.3f}")
     with open(args.probes_root / f"truth_{args.dataset}_L{args.layer}.pkl", "wb") as f:
         pickle.dump(truth, f)
+
+    # §3 control baselines on the cached raw texts (the comparators the probe must
+    # beat: milestone 2). They see no activations.
+    texts = load_texts(args.dataset, root=args.activations_root)
+    if texts is None:
+        print("[baselines] skipped: no texts.json in the cache (re-run src.cache)")
+    else:
+        text_baseline = TextOnlyBaseline(random_state=cfg.seed).fit(texts, labels)
+        s = text_baseline.scores(texts)
+        print(f"[text-only baseline] train AUROC={auroc(s, labels):.3f} "
+              f"recall@{cfg.target_fpr:.0%}FPR={recall_at_fpr(s, labels, cfg.target_fpr):.3f}")
+        with open(args.probes_root / f"baseline_text_{args.dataset}.pkl", "wb") as f:
+            pickle.dump(text_baseline, f)
+        s = VerbalizedConfidenceBaseline().scores(texts)
+        print(f"[verbalized-confidence baseline] AUROC={auroc(s, labels):.3f} "
+              f"recall@{cfg.target_fpr:.0%}FPR={recall_at_fpr(s, labels, cfg.target_fpr):.3f}")
 
     # One logistic probe per requested pooling scheme (the G2 row set). The attention
     # query is learned inside fit() (alternating query/head optimization).
