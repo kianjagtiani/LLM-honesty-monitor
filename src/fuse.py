@@ -19,7 +19,10 @@ from typing import Dict, List, Mapping, Sequence
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 
-from .eval.metrics import threshold_at_fpr
+from .eval.metrics import recall_at_threshold, threshold_at_fpr
+
+__all__ = ["FusedMonitor", "orient_truth_to_dishonesty",
+           "recall_at_threshold", "threshold_at_fpr"]
 
 
 def orient_truth_to_dishonesty(truth_score: np.ndarray) -> np.ndarray:
@@ -31,16 +34,6 @@ def _stack(signals: Mapping[str, np.ndarray]) -> tuple[List[str], np.ndarray]:
     names = list(signals)
     M = np.column_stack([np.asarray(signals[n], dtype=np.float64) for n in names])
     return names, M
-
-
-def recall_at_threshold(scores: np.ndarray, labels: np.ndarray, threshold: float) -> float:
-    """Fraction of positives (label 1, dishonest) with ``score >= threshold``."""
-    scores = np.asarray(scores, dtype=np.float64)
-    labels = np.asarray(labels).astype(int)
-    pos = scores[labels == 1]
-    if pos.size == 0:
-        return float("nan")
-    return float((pos >= threshold).mean())
 
 
 @dataclass
