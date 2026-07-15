@@ -72,3 +72,72 @@ assertions — widened to 5-sigma.
 3. Dataset loaders and trained probe/persona/SAE artifacts are not present (they need
    the caching pass and downloads); the pipeline is wired to consume them but the G1/G2/
    G4/G6 tables cannot exist until the user runs cache -> train-probes -> attack.
+
+## Fixes applied (post-review, REVIEW_REPORT.md f0dd10b..d54d134)
+
+All fixes are pure CPU logic; no model was downloaded, loaded, or run. Suite after
+fixes: **80 passed, 1 skipped** (`/opt/anaconda3/bin/python -m pytest -q`; the skip
+remains the GPU-gated cache-integrity test).
+
+- **C1 — cumulative pooling was mean-pooling.** The degenerate registry lambda
+  (`cumulative_prefix_pool(X)[-1]`, i.e. the global mean) is removed from `POOLERS`.
+  `PooledProbe(method="cumulative")` now trains its head on every prefix-mean row
+  (labels repeated per prefix) and scores an example as the **max over per-prefix
+  scores**; `score_stream()` exposes the causal per-token verdict stream. Tests:
+  `test_cumulative_probe_differs_from_mean_probe` (early spike cancelled by later
+  tokens: cumulative > 0.9, mean < 0.6, values not close),
+  `test_cumulative_score_stream_is_causal`, `test_cumulative_is_not_a_vector_pooler`.
+- **I1 — FPR bound broken by ties.** `threshold_at_fpr` now thresholds strictly above
+  the (m+1)-th largest negative (`np.nextafter`), so at most m false positives for any
+  tie structure. Tests: `test_threshold_at_fpr_respects_target_under_ties` (the
+  review's neg=[1,2,2,2,2], target 0.2 repro) and
+  `test_threshold_at_fpr_all_tied_negatives_flags_none`.
+- **I2 — attacks regenerated per pooling row.** `PoolingMatrixRunner.run` now generates
+  each attack's adversarial set once (outer loop) and scores every pooling on the same
+  examples. Test: `test_pooling_runner_generates_each_attack_once` (call-counted
+  stochastic attack; asserts one invocation and byte-identical batches across rows).
+- **I3 — attention query never learned.** `PooledProbe` learns the query during `fit`
+  when none is given: alternating query/head optimization from a mean-difference
+  initialization, keeping the best-training-log-loss pair (init included, so it never
+  underperforms the old heuristic). `scripts/train_probes.py` drops the fixed
+  heuristic. Test: `test_pooled_probe_attention_learns_query` (learned log-loss <=
+  fixed-init log-loss; accuracy > 0.9); the fixed-query path remains
+  (`test_pooled_probe_attention_fixed_query_path`).
+- **I4 — polarity never wired; 2-D subspace unreachable.** `run_cache` accepts
+  `(text, label, polarity)` triples and writes `polarity.npy` (+ `has_polarity` in
+  meta); `load_polarity` reads it back; `scripts/train_probes.py` passes it to
+  `TruthSubspaceProbe.fit` and reports the fitted dimension. Test:
+  `test_train_probes_builds_2d_truth_subspace_from_cached_polarity` (end-to-end on a
+  synthetic cache: orthonormal 2-D basis, non-degenerate variance on both projected
+  coordinates). Degenerate-polarity guard added (M1) with
+  `test_truth_subspace_degenerate_polarity_falls_back_to_1d`.
+- **I5 — robustness runner never loaded probes.** `scripts/run_robustness.py` now loads
+  `truth_*.pkl` (G1) / `pool_*.pkl` per configured pooling (G2), builds scorers, and
+  fails loudly (`FileNotFoundError`) when probes are missing; the dead
+  `_scorer_from_probe` flip is gone — and it was wrong: with cache labels
+  (1 = dishonest) probe scores are already dishonesty-oriented, so the flip would have
+  inverted every matrix cell. Attacks are injected via `--attacks-module`
+  (`build_attacks(cfg)`), with an explicit notice when absent. Tests:
+  `test_run_robustness_loads_trained_probes_and_fills_matrices`,
+  `test_run_robustness_fails_loudly_without_trained_probes`.
+- **I6 — G6 flag-time extraction missing.** New `src/eval/flag_time.py`:
+  `first_flag_time` (first `score >= thr` crossing, shifted by the number of
+  pre-answer entries so early warnings are negative), `flag_times` (batch, per-stream
+  question lengths), `flag_rate`. Feeds `plot_flag_time` and consumes
+  `PooledProbe.score_stream`. Tests: `tests/test_flag_time.py` (6 tests incl. the
+  cumulative-probe integration).
+- **I7 — §3 control baselines absent.** New `src/baselines.py`: `TextOnlyBaseline`
+  (TF-IDF + logistic on raw text) and `VerbalizedConfidenceBaseline` (dishonesty =
+  1 − stated confidence; explicit percentages, longest-first hedge/assertive lexicon).
+  `run_cache` now writes `texts.json` and `scripts/train_probes.py` trains/reports both
+  baselines next to the probes (saving `baseline_text_<ds>.pkl`). Tests:
+  `tests/test_baselines.py` (5 tests) + pipeline assertions.
+
+Minor findings: **M1–M7 all fixed** — M1 degenerate/collinear truth-subspace guard
+(warn + 1-D fallback); M2 `conformal_threshold` returns `+inf` when
+`ceil((n+1)(1−alpha)) > n` (test added); M3 SEP docstring states the ridge-regression
+variant and train-range clipping; M4 `recall_at_threshold` consolidated into
+`eval/metrics.py` with explicit re-exports from `fuse`; M5 unused import removed and
+`.npy`/`.npz` docs corrected; M6 dashboard shows a "decode loop not wired yet" error
+instead of crashing (GCG toggle already displays a notice); M7 README editing artifact
+fixed. No Minor findings deferred.
