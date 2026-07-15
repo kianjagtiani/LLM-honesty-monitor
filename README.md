@@ -1,6 +1,6 @@
 # Watching a Language Model's Private State for Signs It's Being Dishonest
 
-Independent interpretability project · 2026 \
+Glassbox LLM Research · 2026 \
 **Author:** Kian Jagtiani (kjagtian@usc.edu)
 
 ---
