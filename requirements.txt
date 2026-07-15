@@ -1,3 +1,4 @@
+# --- Activation caching / model read path (needed only for the caching pass) ---
 torch>=2.3
 transformers>=4.44
 accelerate>=0.33
@@ -5,11 +6,21 @@ bitsandbytes>=0.43        # 4-bit loading for Gemma 2 2B on 6 GB VRAM
 nnsight>=0.3              # activation read path on chat models
 transformer-lens>=2.0     # GPT-2/Pythia method development
 sae-lens>=4.0             # Gemma Scope sparse autoencoders
+
+# --- Downstream analysis (CPU, runs on cached .npy — the bulk of the pipeline) ---
 scikit-learn>=1.4         # linear probes, calibration
+numpy>=1.24
+scipy>=1.10
+pandas>=2.0
+matplotlib>=3.7
+pyyaml>=6.0               # experiment configs
 datasets>=2.20            # TruthfulQA, FEVER, HaluEval loaders
+
+# --- Serving + dashboard ---
 fastapi>=0.111
 uvicorn>=0.30
 websockets>=12.0
-numpy
-pandas
-matplotlib
+streamlit>=1.30           # v1 monitoring dashboard
+
+# --- Tests (pure-logic units; no model) ---
+pytest>=7.4
