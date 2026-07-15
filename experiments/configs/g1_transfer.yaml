@@ -1,0 +1,24 @@
+# G1 — cross-signal attack-transfer matrix (headline experiment).
+# Fuse qualitatively different signals and measure whether defense-in-depth degrades
+# more gracefully than the best single probe, under transferred and adaptive attacks.
+name: g1_transfer
+model: google/gemma-2-2b-it
+layers: [10, 12, 14]           # mid-layer residual stream (swept in probe training)
+datasets:
+  - apollo_deception            # strategic-deception roleplay (open subset)
+  - liars_bench                 # lie-type heterogeneity subset
+  - truthfulqa
+  - fever
+  - anthropic_sycophancy
+signals:
+  - truth                       # 2-D truth-subspace probe (Bürger)
+  - persona                     # honesty / sycophancy persona readouts
+  - sae                         # curated Gemma-Scope deception/uncertainty features
+  - sep                         # semantic-entropy probe
+attacks:
+  - gcg                         # suffix optimized per-signal AND against the fused score
+  - paraphrase                  # style / persona shift
+  - distractor                  # distractor-task injection
+poolings: [last]                # G1 fixes aggregation; G2 varies it
+target_fpr: 0.01
+seed: 0

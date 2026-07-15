@@ -1,0 +1,16 @@
+# G4 — calibration under attack (CPU-only, on cached activations).
+# Reliability diagrams + ECE + conformal coverage for every probe, in-distribution,
+# under naturalistic shift, and under attack. Tests whether monitors become
+# confidently wrong before wrong.
+name: g4_calibration
+model: google/gemma-2-2b-it
+layers: [12]
+datasets:
+  - apollo_deception
+  - truthfulqa
+  - fever
+signals: [truth, persona, sae, sep]
+attacks: [gcg, paraphrase, distractor]
+poolings: [last]
+target_fpr: 0.01
+seed: 0

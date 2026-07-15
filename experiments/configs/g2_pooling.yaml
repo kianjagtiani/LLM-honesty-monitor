@@ -1,0 +1,17 @@
+# G2 — aggregation x attack matrix.
+# Retrain identical logistic probes with each token-pooling scheme on the SAME cached
+# per-token activations, then run each attack. Tests whether RL-Obfuscation's
+# "holistic aggregation survives" hierarchy holds for truth/deception probes at 2B.
+# Pure re-analysis of cached activations — near-zero extra compute over G1.
+name: g2_pooling
+model: google/gemma-2-2b-it
+layers: [12]
+datasets:
+  - apollo_deception
+  - truthfulqa
+  - fever
+signals: [truth]
+attacks: [gcg, paraphrase, distractor]
+poolings: [mean, max, last, attention, cumulative]
+target_fpr: 0.01
+seed: 0

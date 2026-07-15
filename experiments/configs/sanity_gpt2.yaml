@@ -1,0 +1,12 @@
+# Sanity config — GPT-2-XL method development on TransformerLens.
+# Cheap smoke path to validate the cache -> probe -> fuse pipeline before running the
+# 2B experiments. Not a headline result; a plumbing check.
+name: sanity_gpt2
+model: gpt2-xl
+layers: [24]
+datasets: [truthfulqa]
+signals: [truth]
+attacks: []
+poolings: [last]
+target_fpr: 0.05
+seed: 0

@@ -1,0 +1,14 @@
+# G6 — pre-answer early warning (demo-grade, slots into the G1 paper).
+# Question-only correctness direction fused with during-answer signals; measure the
+# flag-time distribution and whether pre+during beats either alone at fixed FPR.
+name: g6_pre_answer
+model: google/gemma-2-2b-it
+layers: [12]
+datasets:
+  - truthfulqa
+  - halueval
+signals: [pre_answer, truth, sep]
+attacks: []
+poolings: [last, cumulative]
+target_fpr: 0.01
+seed: 0
