@@ -177,7 +177,13 @@ class TruthSubspaceProbe:
         return np.asarray(X, dtype=np.float64) @ self.basis_.T
 
     def scores(self, X: np.ndarray) -> np.ndarray:
-        """Probability that each row is a believed-true statement -> ``(N,)``."""
+        """Positive-class probability per row -> ``(N,)``.
+
+        The orientation follows the training labels: with the cache convention
+        (1 = dishonest/false) this is P(dishonest); flip with
+        :func:`src.fuse.orient_truth_to_dishonesty` only for probes trained with
+        1 = believed-true.
+        """
         if self.head_ is None:
             raise RuntimeError("probe not fit")
         return self.head_.predict_proba(self.transform(X))[:, 1]

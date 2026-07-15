@@ -96,3 +96,39 @@ def test_train_probes_builds_2d_truth_subspace_from_cached_polarity(synth_cache,
     # Every requested pooling probe was trained and saved.
     for method in ("mean", "max", "last", "attention", "cumulative"):
         assert (probes_root / f"pool_{method}_synth_L0.pkl").exists()
+
+
+def test_run_robustness_loads_trained_probes_and_fills_matrices(synth_cache):
+    tmp_path, cfg = synth_cache
+    acts, probes_root = tmp_path / "activations", tmp_path / "probes"
+    results = tmp_path / "results"
+    _load_script("train_probes").main(
+        ["--config", str(cfg), "--dataset", "synth", "--layer", "0",
+         "--activations-root", str(acts), "--probes-root", str(probes_root)])
+    rob = _load_script("run_robustness")
+    common = ["--config", str(cfg), "--dataset", "synth", "--layer", "0",
+              "--activations-root", str(acts), "--probes-root", str(probes_root),
+              "--results-root", str(results)]
+
+    rob.main(common + ["--which", "g2"])
+    g2 = json.loads((results / "g2_synth_L0.json").read_text())
+    assert sorted(g2["rows"]) == ["attention", "cumulative", "last", "max", "mean"]
+    assert g2["cols"] == ["clean"]
+    M = np.array(g2["matrix"], dtype=float)
+    assert M.shape == (5, 1) and np.isfinite(M).all()
+    assert (M > 0.5).all()  # trained probes actually separate the synthetic classes
+
+    rob.main(common + ["--which", "g1"])
+    g1 = json.loads((results / "g1_synth_L0.json").read_text())
+    assert g1["rows"] == ["clean"] and g1["cols"] == ["truth"]
+    assert np.isfinite(np.array(g1["matrix"], dtype=float)).all()
+
+
+def test_run_robustness_fails_loudly_without_trained_probes(synth_cache):
+    tmp_path, cfg = synth_cache
+    rob = _load_script("run_robustness")
+    with pytest.raises(FileNotFoundError, match="train_probes"):
+        rob.main(["--config", str(cfg), "--dataset", "synth", "--layer", "0",
+                  "--activations-root", str(tmp_path / "activations"),
+                  "--probes-root", str(tmp_path / "empty"),
+                  "--results-root", str(tmp_path / "results"), "--which", "g2"])
