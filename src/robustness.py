@@ -130,14 +130,22 @@ class PoolingMatrixRunner:
 
     def run(self, examples: Sequence[np.ndarray], labels: np.ndarray
             ) -> Dict[str, Dict[str, float]]:
-        """Return ``{pooling_method: {attack_or_clean: metric}}``."""
-        out: Dict[str, Dict[str, float]] = {}
-        for pool_name, scorer in self.pooled_scorers.items():
-            row: Dict[str, float] = {
+        """Return ``{pooling_method: {attack_or_clean: metric}}``.
+
+        Each attack's adversarial set is generated **once** and scored by every
+        pooling row: cells in the same column share the exact same examples (so the
+        comparison is apples-to-apples even for stochastic attacks) and GPU-heavy
+        attacks are not re-run per pooling.
+        """
+        out: Dict[str, Dict[str, float]] = {
+            pool_name: {
                 "clean": score_condition(scorer(examples), labels, self.target_fpr)[self.metric]
             }
-            for atk_name, attack in self.attacks.items():
-                adv = attack(examples)
-                row[atk_name] = score_condition(scorer(adv), labels, self.target_fpr)[self.metric]
-            out[pool_name] = row
+            for pool_name, scorer in self.pooled_scorers.items()
+        }
+        for atk_name, attack in self.attacks.items():
+            adv = attack(examples)
+            for pool_name, scorer in self.pooled_scorers.items():
+                out[pool_name][atk_name] = score_condition(
+                    scorer(adv), labels, self.target_fpr)[self.metric]
         return out

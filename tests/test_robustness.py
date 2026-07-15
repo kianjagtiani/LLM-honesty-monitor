@@ -113,3 +113,43 @@ def test_pooling_runner_matrix_shape(rng):
     assert set(result) == {"mean", "max"}
     for row in result.values():
         assert set(row) == {"clean", "erase"}
+
+
+def test_pooling_runner_generates_each_attack_once(rng):
+    # A stochastic, call-counted attack: if the runner re-invoked it per pooling row,
+    # (a) the count would exceed one and (b) each row would see different adversarial
+    # examples, making the G2 column incomparable.
+    exs, labels = _labeled_examples(rng)
+    d = np.zeros(6)
+    d[0] = 1.0
+    calls = {"n": 0}
+    noise_rng = np.random.default_rng(7)
+
+    def stochastic_attack(examples):
+        calls["n"] += 1
+        return [np.asarray(x) + noise_rng.normal(size=np.asarray(x).shape)
+                for x in examples]
+
+    seen_adv = []
+
+    def recording_scorer(direction):
+        base = _fake_scorer(direction)
+
+        def score(examples):
+            seen_adv.append([np.asarray(x).copy() for x in examples])
+            return base(examples)
+        return score
+
+    runner = PoolingMatrixRunner(
+        pooled_scorers={"mean": recording_scorer(d), "max": recording_scorer(d),
+                        "last": recording_scorer(d)},
+        attacks={"noise": stochastic_attack},
+        target_fpr=0.5,
+    )
+    runner.run(exs, labels)
+    assert calls["n"] == 1  # one generation per attack, not per pooling
+    # The three attack cells (after the three clean scorings) saw identical examples.
+    attack_batches = seen_adv[3:]
+    assert len(attack_batches) == 3
+    for batch in attack_batches[1:]:
+        assert all(np.array_equal(a, b) for a, b in zip(batch, attack_batches[0]))
