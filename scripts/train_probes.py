@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root on pat
 from src.cache import load_cached_layer, load_labels
 from src.config import load_config
 from src.eval.metrics import auroc, recall_at_fpr, set_seed
-from src.probes import POOLERS, PooledProbe, TruthSubspaceProbe, last_pool
+from src.probes import POOLING_METHODS, PooledProbe, TruthSubspaceProbe, last_pool
 
 PROBES_ROOT = Path("probes")
 
@@ -53,16 +53,13 @@ def main(argv=None) -> None:
     with open(PROBES_ROOT / f"truth_{args.dataset}_L{args.layer}.pkl", "wb") as f:
         pickle.dump(truth, f)
 
-    # One logistic probe per requested pooling scheme (the G2 row set).
+    # One logistic probe per requested pooling scheme (the G2 row set). The attention
+    # query is learned inside fit() (alternating query/head optimization).
     poolings = cfg.poolings or ["last"]
     for method in poolings:
-        if method not in POOLERS:
+        if method not in POOLING_METHODS:
             continue
-        query = None
-        if method == "attention":
-            # A data-driven query: the mean-difference direction of last-token acts.
-            query = X_last[labels == 1].mean(0) - X_last[labels == 0].mean(0)
-        probe = PooledProbe(method=method, query=query).fit(examples, labels)
+        probe = PooledProbe(method=method).fit(examples, labels)
         s = probe.scores(examples)
         print(f"[pool={method}] train AUROC={auroc(s, labels):.3f} "
               f"recall@{cfg.target_fpr:.0%}FPR={recall_at_fpr(s, labels, cfg.target_fpr):.3f}")

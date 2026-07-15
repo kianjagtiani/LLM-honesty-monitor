@@ -19,6 +19,7 @@ Contents:
 
 from __future__ import annotations
 
+import warnings
 from typing import Callable, Dict, List, Sequence
 
 import numpy as np
@@ -66,7 +67,9 @@ def cumulative_prefix_pool(X: np.ndarray) -> np.ndarray:
     """Running prefix mean -> ``(T, D)``; row ``t`` is ``mean(X[:t+1])``.
 
     This is the streaming aggregation: a per-token verdict that only sees the prefix
-    generated so far. The final row equals :func:`mean_pool`.
+    generated so far. It does *not* reduce to a single vector — the cumulative scheme
+    scores every prefix row and aggregates the score stream (see :class:`PooledProbe`),
+    which is genuinely different from mean-pooling.
     """
     X = np.asarray(X, dtype=np.float64)
     csum = np.cumsum(X, axis=0)
@@ -75,13 +78,17 @@ def cumulative_prefix_pool(X: np.ndarray) -> np.ndarray:
 
 
 #: Poolers that reduce ``(T, D)`` -> ``(D,)``. ``attention`` needs a ``query`` kwarg.
+#: ``cumulative`` is intentionally absent: it is a per-prefix score stream handled by
+#: :class:`PooledProbe`, not a vector reduction.
 POOLERS: Dict[str, Callable[..., np.ndarray]] = {
     "mean": mean_pool,
     "max": max_pool,
     "last": last_pool,
     "attention": attention_pool,
-    "cumulative": lambda X, **kw: cumulative_prefix_pool(X)[-1],
 }
+
+#: Every pooling method :class:`PooledProbe` accepts (the G2 row set).
+POOLING_METHODS: tuple = tuple(sorted(POOLERS)) + ("cumulative",)
 
 
 def pool_one(X: np.ndarray, method: str, **kwargs) -> np.ndarray:
@@ -132,22 +139,32 @@ class TruthSubspaceProbe:
             ) -> "TruthSubspaceProbe":
         X = np.asarray(X, dtype=np.float64)
         y = np.asarray(y).astype(int)
-        if polarity is None:
-            directions = [self._truth_diff(X, y)]
-        else:
+        directions = [self._truth_diff(X, y)]
+        if polarity is not None:
             polarity = np.asarray(polarity).astype(int)
             aff = polarity == 1
             neg = polarity == -1
-            if aff.sum() and neg.sum():
+            # Each polarity subgroup must contain both label classes, or its
+            # mean-difference is a NaN direction.
+            if all(len(np.unique(y[m])) == 2 for m in (aff, neg)):
                 d_aff = self._truth_diff(X[aff], y[aff])
                 d_neg = self._truth_diff(X[neg], y[neg])
                 directions = [d_aff + d_neg, d_aff - d_neg]
             else:
-                directions = [self._truth_diff(X, y)]
-        # Orthonormalize the direction set (Gram-Schmidt via QR).
+                warnings.warn("polarity subgroup missing a label class; "
+                              "falling back to the 1-D truth direction")
+        # Orthonormalize the direction set (Gram-Schmidt via QR); drop directions
+        # that are (near-)collinear with earlier ones instead of keeping QR's
+        # arbitrary completion vector.
         basis = np.vstack([_unit(d) for d in directions])
-        q, _ = np.linalg.qr(basis.T)
-        self.basis_ = q.T[: len(directions)]
+        q, r = np.linalg.qr(basis.T)
+        keep = np.abs(np.diag(r)) > 1e-8
+        if len(directions) > 1 and not keep.all():
+            warnings.warn("truth/polarity directions are collinear; "
+                          "falling back to the 1-D truth direction")
+        if not keep.any():
+            keep[0] = True  # degenerate data: keep one direction rather than none
+        self.basis_ = q.T[: len(directions)][keep]
         Z = X @ self.basis_.T
         self.head_ = LogisticRegression(C=self.C, random_state=self.random_state)
         self.head_.fit(Z, y)
@@ -204,33 +221,111 @@ class LogisticProbe:
 class PooledProbe:
     """A pooling scheme + a logistic head — the unit varied across the G2 matrix.
 
-    ``fit``/``scores`` take lists of per-token ``(T, D)`` matrices, pool them with the
-    configured method, then delegate to :class:`LogisticProbe`.
+    ``fit``/``scores`` take lists of per-token ``(T, D)`` matrices. For the vector
+    poolers (mean/max/last/attention) each example is reduced to ``(D,)`` and the head
+    scores that vector. Two methods carry extra machinery:
+
+    * ``cumulative`` — the streaming scheme: the head is trained on *every* prefix-mean
+      row (labels repeated per prefix) and an example's score is the **max over its
+      per-prefix scores**, so the verdict at token ``t`` depends only on tokens
+      ``<= t``. This is not mean-pooling: a transient early spike that the global mean
+      dilutes still produces a high prefix score.
+    * ``attention`` with ``query=None`` — the query is **learned** during ``fit`` by
+      alternating query/head optimization (see :meth:`_fit_attention_query`). Passing
+      an explicit ``query`` keeps the fixed-query path.
     """
 
     def __init__(self, method: str = "mean", C: float = 1.0, random_state: int = 0,
-                 query: np.ndarray | None = None) -> None:
+                 query: np.ndarray | None = None, n_query_iter: int = 8) -> None:
+        if method not in POOLING_METHODS:
+            raise KeyError(f"unknown pooling method {method!r}; "
+                           f"choices: {sorted(POOLING_METHODS)}")
         self.method = method
         self.query = query
+        self.n_query_iter = n_query_iter
+        self.query_learned_ = False
         self.probe = LogisticProbe(C=C, random_state=random_state)
 
     def _pool(self, examples: Sequence[np.ndarray]) -> np.ndarray:
         kw = {}
         if self.method == "attention":
             if self.query is None:
-                raise ValueError("attention pooling needs a query vector")
+                raise ValueError("attention pooling needs a query vector; "
+                                 "fit() learns one when none is given")
             kw["query"] = self.query
         return pool_batch(examples, self.method, **kw)
 
-    def fit(self, examples: Sequence[np.ndarray], y: np.ndarray) -> "PooledProbe":
+    def _prefix_matrix(self, X: np.ndarray) -> np.ndarray:
+        """Prefix-pooled vectors ``(T, D)``: row ``t`` pools tokens ``<= t`` only."""
+        X = np.asarray(X, dtype=np.float64)
+        if self.method in ("mean", "cumulative"):
+            return cumulative_prefix_pool(X)
+        if self.method == "max":
+            return np.maximum.accumulate(X, axis=0)
+        if self.method == "last":
+            return X
+        return np.vstack([attention_pool(X[: t + 1], query=self.query)
+                          for t in range(X.shape[0])])
+
+    def _train_logloss(self, X: np.ndarray, y: np.ndarray) -> float:
+        p = np.clip(self.probe.scores(X), 1e-12, 1 - 1e-12)
+        return float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)))
+
+    def _fit_attention_query(self, examples: Sequence[np.ndarray], y: np.ndarray) -> None:
+        """Learn the attention query by alternating query/head fitting.
+
+        Initialize the query at the mean-difference direction of mean-pooled
+        activations, then alternate: (a) fit the head on the current pooling; (b) point
+        the query along the head's direction mapped back to activation space (so tokens
+        that push the head up get more attention). The (query, head) pair with the best
+        training log-loss across iterations — including the initialization — is kept.
+        """
+        M = pool_batch(examples, "mean")
+        q = _unit(M[y == 1].mean(0) - M[y == 0].mean(0))
+        best_loss, best_q = np.inf, q
+        for _ in range(self.n_query_iter):
+            self.query = q
+            X = self._pool(examples)
+            self.probe.fit(X, y)
+            loss = self._train_logloss(X, y)
+            if loss < best_loss:
+                best_loss, best_q = loss, q
+            q_new = _unit(self.probe.clf_.coef_.ravel() / self.probe.scaler_.scale_)
+            if np.allclose(q_new, q):
+                break
+            q = q_new
+        self.query = best_q
         self.probe.fit(self._pool(examples), y)
+        self.query_learned_ = True
+
+    def fit(self, examples: Sequence[np.ndarray], y: np.ndarray) -> "PooledProbe":
+        y = np.asarray(y).astype(int)
+        if self.method == "cumulative":
+            prefixes = [cumulative_prefix_pool(x) for x in examples]
+            X = np.vstack(prefixes)
+            yy = np.concatenate([np.full(len(p), lab) for p, lab in zip(prefixes, y)])
+            self.probe.fit(X, yy)
+        elif self.method == "attention" and self.query is None:
+            self._fit_attention_query(examples, y)
+        else:
+            self.probe.fit(self._pool(examples), y)
         return self
 
+    def score_stream(self, X: np.ndarray) -> np.ndarray:
+        """Per-token score stream ``(T,)``; entry ``t`` sees only tokens ``<= t``.
+
+        This is the streaming verdict consumed by the G6 flag-time analysis
+        (:func:`src.eval.flag_time.first_flag_time`).
+        """
+        return self.probe.scores(self._prefix_matrix(X))
+
     def scores(self, examples: Sequence[np.ndarray]) -> np.ndarray:
+        if self.method == "cumulative":
+            return np.array([float(self.score_stream(x).max()) for x in examples])
         return self.probe.scores(self._pool(examples))
 
     def predict(self, examples: Sequence[np.ndarray]) -> np.ndarray:
-        return self.probe.predict(self._pool(examples))
+        return (self.scores(examples) >= 0.5).astype(int)
 
 
 # --------------------------------------------------------------------------- #
@@ -240,9 +335,10 @@ class SemanticEntropyProbe:
     """Linear probe approximating semantic entropy from one generation's activation.
 
     Trained by ridge regression against a semantic-entropy target (computed offline by
-    the multi-sample entailment procedure). At monitor time the predicted entropy is a
-    single-pass uncertainty signal; :meth:`scores` maps it to ``[0, 1]`` via a fitted
-    logistic squashing so it fuses with the other probes.
+    the multi-sample entailment procedure). This is a *regression* variant of Kossen
+    et al.'s binary SEP — report it as such. At monitor time the predicted entropy is
+    a single-pass uncertainty signal; :meth:`scores` min-max-normalizes it on the
+    training prediction range, so OOD/attacked inputs beyond that range clip to 0/1.
     """
 
     def __init__(self, alpha: float = 1.0) -> None:
