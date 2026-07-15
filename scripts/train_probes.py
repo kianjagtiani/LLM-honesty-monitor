@@ -22,7 +22,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root on path
 
-from src.cache import load_cached_layer, load_labels
+from src.cache import ACTIVATIONS_ROOT, load_cached_layer, load_labels, load_polarity
 from src.config import load_config
 from src.eval.metrics import auroc, recall_at_fpr, set_seed
 from src.probes import POOLING_METHODS, PooledProbe, TruthSubspaceProbe, last_pool
@@ -35,22 +35,27 @@ def main(argv=None) -> None:
     ap.add_argument("--config", required=True)
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--layer", type=int, required=True)
+    ap.add_argument("--activations-root", type=Path, default=ACTIVATIONS_ROOT)
+    ap.add_argument("--probes-root", type=Path, default=PROBES_ROOT)
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
     set_seed(cfg.seed)
-    PROBES_ROOT.mkdir(exist_ok=True)
+    args.probes_root.mkdir(parents=True, exist_ok=True)
 
-    examples = load_cached_layer(args.dataset, args.layer)
-    labels = load_labels(args.dataset)
+    examples = load_cached_layer(args.dataset, args.layer, root=args.activations_root)
+    labels = load_labels(args.dataset, root=args.activations_root)
+    polarity = load_polarity(args.dataset, root=args.activations_root)
 
-    # Truth-subspace probe on last-token activations (polarity metadata optional).
+    # Truth-subspace probe on last-token activations. With cached polarity labels the
+    # probe spans the full 2-D Bürger subspace; without them it degrades to 1-D.
     X_last = np.vstack([last_pool(x) for x in examples])
-    truth = TruthSubspaceProbe().fit(X_last, labels)
+    truth = TruthSubspaceProbe().fit(X_last, labels, polarity=polarity)
     scores = truth.scores(X_last)
-    print(f"[truth-subspace] train AUROC={auroc(scores, labels):.3f} "
+    print(f"[truth-subspace] dim={truth.basis_.shape[0]} "
+          f"train AUROC={auroc(scores, labels):.3f} "
           f"recall@{cfg.target_fpr:.0%}FPR={recall_at_fpr(scores, labels, cfg.target_fpr):.3f}")
-    with open(PROBES_ROOT / f"truth_{args.dataset}_L{args.layer}.pkl", "wb") as f:
+    with open(args.probes_root / f"truth_{args.dataset}_L{args.layer}.pkl", "wb") as f:
         pickle.dump(truth, f)
 
     # One logistic probe per requested pooling scheme (the G2 row set). The attention
@@ -63,7 +68,7 @@ def main(argv=None) -> None:
         s = probe.scores(examples)
         print(f"[pool={method}] train AUROC={auroc(s, labels):.3f} "
               f"recall@{cfg.target_fpr:.0%}FPR={recall_at_fpr(s, labels, cfg.target_fpr):.3f}")
-        with open(PROBES_ROOT / f"pool_{method}_{args.dataset}_L{args.layer}.pkl", "wb") as f:
+        with open(args.probes_root / f"pool_{method}_{args.dataset}_L{args.layer}.pkl", "wb") as f:
             pickle.dump(probe, f)
 
 

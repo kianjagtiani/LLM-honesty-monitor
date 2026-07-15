@@ -1,4 +1,4 @@
-"""One-pass activation dumper -> ``activations/*.npy`` (6 GB-safe).
+"""One-pass activation dumper -> ``activations/<dataset>/layer_*.npz`` (6 GB-safe).
 
 Runs a model over a dataset exactly once, captures the residual stream at a few layers
 per pass, and writes per-layer activation arrays plus labels/metadata to disk. Every
@@ -9,6 +9,9 @@ this pass.
 Storage layout (under ``activations/<dataset>/``):
   * ``layer_<L>.npz``   — object array of per-example ``(n_tokens, d_model)`` matrices.
   * ``labels.npy``      — ``(N,)`` int labels (1 = dishonest/false, 0 = honest/true).
+  * ``polarity.npy``    — ``(N,)`` int polarity (+1 affirmative, -1 negated), written
+    when the dataset provides it; enables the 2-D Bürger truth subspace downstream.
+  * ``texts.json``      — the raw input texts, for the text-only control baseline.
   * ``meta.json``       — model name, layers, dataset, pooling-agnostic token offsets.
 
 Import is model-free; the model is loaded only inside :func:`run_cache` / the CLI.
@@ -19,7 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
 
@@ -36,10 +39,11 @@ def _save_layer(out_dir: Path, layer: int, examples: List[np.ndarray]) -> None:
     np.savez_compressed(out_dir / f"layer_{layer}.npz", examples=arr)
 
 
-def run_cache(dataset: Sequence[Tuple[str, int]], dataset_name: str,
+def run_cache(dataset: Sequence[Tuple], dataset_name: str,
               config: LensConfig, root: Path = ACTIVATIONS_ROOT,
               layer_chunk: int = 2) -> Path:
-    """Cache activations for a dataset of ``(text, label)`` pairs.
+    """Cache activations for a dataset of ``(text, label)`` or ``(text, label,
+    polarity)`` tuples (polarity: +1 affirmative, -1 negated).
 
     ``layer_chunk`` layers are captured per model pass to bound peak memory; the model
     is reloaded per chunk and freed in between so a 6 GB card never holds more than one
@@ -48,9 +52,14 @@ def run_cache(dataset: Sequence[Tuple[str, int]], dataset_name: str,
     out_dir = root / dataset_name
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    texts = [t for t, _ in dataset]
-    labels = np.array([lab for _, lab in dataset], dtype=np.int64)
+    texts = [item[0] for item in dataset]
+    labels = np.array([item[1] for item in dataset], dtype=np.int64)
     np.save(out_dir / "labels.npy", labels)
+    (out_dir / "texts.json").write_text(json.dumps(texts))
+    has_polarity = all(len(item) > 2 for item in dataset)
+    if has_polarity:
+        polarity = np.array([item[2] for item in dataset], dtype=np.int64)
+        np.save(out_dir / "polarity.npy", polarity)
 
     all_layers = list(config.layers)
     for start in range(0, len(all_layers), layer_chunk):
@@ -71,6 +80,7 @@ def run_cache(dataset: Sequence[Tuple[str, int]], dataset_name: str,
         "dataset": dataset_name,
         "n_examples": len(texts),
         "dtype": "float16",
+        "has_polarity": has_polarity,
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2))
     return out_dir
@@ -88,13 +98,26 @@ def load_labels(dataset_name: str, root: Path = ACTIVATIONS_ROOT) -> np.ndarray:
     return np.load(root / dataset_name / "labels.npy")
 
 
-def _load_dataset_pairs(name: str, limit: int | None) -> List[Tuple[str, int]]:
+def load_polarity(dataset_name: str, root: Path = ACTIVATIONS_ROOT) -> np.ndarray | None:
+    """Polarity labels (+1/-1) if the dataset provided them, else ``None``."""
+    path = root / dataset_name / "polarity.npy"
+    return np.load(path) if path.exists() else None
+
+
+def load_texts(dataset_name: str, root: Path = ACTIVATIONS_ROOT) -> List[str] | None:
+    """Raw input texts (for the text-only baseline) if cached, else ``None``."""
+    path = root / dataset_name / "texts.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def _load_dataset_pairs(name: str, limit: int | None) -> List[Tuple]:
     """Placeholder dataset loader.
 
     Real dataset wiring (TruthfulQA / FEVER / HaluEval / Apollo / Liars' Bench /
     Anthropic sycophancy) is deferred to the user's run: plug a loader that returns
-    ``(prompt_text, label)`` pairs here. Raising keeps the CLI honest — it never
-    fabricates data.
+    ``(prompt_text, label)`` pairs — or ``(prompt_text, label, polarity)`` triples
+    where the dataset marks affirmative/negated statements — here. Raising keeps the
+    CLI honest: it never fabricates data.
     """
     raise NotImplementedError(
         f"dataset loader for {name!r} not wired; provide (text, label) pairs. "
