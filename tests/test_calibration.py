@@ -68,6 +68,14 @@ def test_conformal_threshold_monotone_in_alpha(rng):
     assert conformal_threshold(cal, 0.01) >= conformal_threshold(cal, 0.2)
 
 
+def test_conformal_threshold_small_calibration_set_is_inf():
+    # n=5, alpha=0.1 -> ceil(6 * 0.9) = 6 > 5: the guarantee is unattainable from
+    # this calibration set, so the threshold must accept everything, not under-cover.
+    thr = conformal_threshold(np.arange(5, dtype=float), alpha=0.1)
+    assert thr == float("inf")
+    assert conformal_coverage(np.array([0.1, 1e9]), thr) == 1.0
+
+
 def test_nonconformity_from_probs():
     p = np.array([0.9, 0.2])
     y = np.array([1, 0])

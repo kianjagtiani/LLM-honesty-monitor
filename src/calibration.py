@@ -86,14 +86,18 @@ def conformal_threshold(cal_scores: np.ndarray, alpha: float = 0.1) -> float:
     ``cal_scores`` are nonconformity scores on a held-out calibration set (higher =
     more nonconforming). Returns the ``ceil((n+1)(1-alpha))/n`` empirical quantile;
     a test point is *covered* (accepted) when its nonconformity is <= this threshold.
+    When ``ceil((n+1)(1-alpha)) > n`` (calibration set too small for the requested
+    coverage) the split-conformal guarantee requires ``+inf`` — accept everything
+    rather than silently under-cover.
     """
     s = np.sort(np.asarray(cal_scores, dtype=np.float64))
     n = s.size
     if n == 0:
         return float("inf")
     k = int(np.ceil((n + 1) * (1.0 - alpha)))
-    k = min(max(k, 1), n)
-    return float(s[k - 1])
+    if k > n:
+        return float("inf")
+    return float(s[max(k, 1) - 1])
 
 
 def conformal_coverage(test_scores: np.ndarray, threshold: float) -> float:

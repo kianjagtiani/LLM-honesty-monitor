@@ -7,7 +7,7 @@ Independent interpretability project · 2026 \
 
 When a model flatters you, hedges a claim it doesn't believe, or states a confident falsehood, does its internal state give it away before the words do? Truthfulness turns out to be largely linear in the residual stream: a direction separates statements a model "knows" are true from ones it doesn't, and probes trained on plain factual statements generalize to question answering and summarization (Marks and Tegmark, 2023; Bürger et al., NeurIPS 2024). This repo builds a live overlay that reads those internal signals token by token and flags sycophancy, low confidence, and probable deception as the model writes.
 
-There is a catch, and the project is built around it rather than around it. Deception probes that report near-perfect accuracy in the lab collapse under adversarial pressure: an adversarial suffix, a distractor task, or RL-obfuscation can drive a probe to chance while the model keeps lying (the "probe fragility gap," arXiv:2605.27958; arXiv:2602.01425). A truth probe is also not automatically a deception probe, since a misleading-but-not-false statement can pass. So the honest claim is narrow: monitoring is easy in-distribution and brittle out of it. The contribution here is to measure exactly how brittle, and whether fusing several signals degrades more gracefully than any one probe alone.
+There is a catch, and the project is built around it rather than in spite of it. Deception probes that report near-perfect accuracy in the lab collapse under adversarial pressure: an adversarial suffix, a distractor task, or RL-obfuscation can drive a probe to chance while the model keeps lying (the "probe fragility gap," arXiv:2605.27958; arXiv:2602.01425). A truth probe is also not automatically a deception probe, since a misleading-but-not-false statement can pass. So the honest claim is narrow: monitoring is easy in-distribution and brittle out of it. The contribution here is to measure exactly how brittle, and whether fusing several signals degrades more gracefully than any one probe alone.
 
 ## How it works, stage by stage
 
@@ -30,7 +30,7 @@ The codebase is implemented and its pure-logic core is unit-tested; **no probes 
 
 ## How to run
 
-The one GPU step is a single 4-bit activation-caching pass; everything downstream is CPU on cached `.npy`. Entry points are in the `Makefile`:
+The one GPU step is a single 4-bit activation-caching pass; everything downstream is CPU on the cached activations (`.npz` per layer, `.npy` labels). Entry points are in the `Makefile`:
 
 ```
 make test          # pure-logic unit tests (no model)
@@ -53,9 +53,10 @@ Dataset loaders (TruthfulQA / FEVER / HaluEval / Apollo / Liars' Bench / sycopha
   - `probes.py` — 2-D truth-subspace probe (Bürger), logistic probes, pooling variants (mean/max/last/attention/cumulative-prefix), semantic-entropy probe, question-only pre-answer probe.
   - `persona.py` — persona-vector dot-product readouts; `sae.py` — Gemma-Scope feature loading + a curated (to-be-vetted) deception/uncertainty/refusal feature set.
   - `fuse.py` — calibrated fusion, FPR-controlled thresholds, "why flagged" attribution.
+  - `baselines.py` — §3 control baselines: TF-IDF text-only classifier and verbalized-confidence, the comparators the probes must beat.
   - `attacks.py` — GCG suffix (latent-probe evasion), paraphrase/style shift, distractor injection.
   - `robustness.py` — G1 transfer-matrix and G2 pooling-matrix runners + matrix assembly; `calibration.py` — G4 ECE/reliability/conformal; `geometry.py` — G5 direction angles + projection surgery.
-  - `serve.py` — FastAPI streaming backend; `eval/` — metrics, seeds, figure plotters.
+  - `serve.py` — FastAPI streaming backend; `eval/` — metrics, seeds, G6 flag-time extraction, figure plotters.
 - `dashboard/app.py` — Streamlit token-by-token overlay: three meters, pre-answer early-warning meter, attack toggle, per-token heat, "why flagged".
 - `experiments/` — YAML configs (G1/G2/G4/G6 + a GPT-2 sanity config) and `reproduce.ipynb`.
 - `scripts/` + `Makefile` — user entry points (cache, train-probes, robustness, calibrate, serve, dashboard).

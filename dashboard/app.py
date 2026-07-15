@@ -86,7 +86,14 @@ def main() -> None:
             st.warning("Load the model first (sidebar).")
             return
         text_attack = _build_attack(attack, model_name)
-        frames = list(engine.stream_generation(prompt, attack=text_attack))
+        try:
+            frames = list(engine.stream_generation(prompt, attack=text_attack))
+        except NotImplementedError:
+            st.error("The token-by-token decode loop is not wired yet: "
+                     "`MonitorEngine.stream_generation` must be implemented against "
+                     "the loaded model on your GPU before this button works. "
+                     "The pre-answer meter above is the only live signal for now.")
+            return
         st.subheader("Generation (per-token heat)")
         render_tokens(frames)
         last = frames[-1] if frames else {}
