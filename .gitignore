@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+
+# Env / secrets
+.env
+.env.*
+
+# Model weights & large caches (pulled at runtime, never tracked)
+models/
+*.safetensors
+*.gguf
+*.bin
+hf_cache/
+.cache/
+
+# Cached activations (regenerated; GB-scale)
+activations/
+*.npy
+
+# Raw datasets (pulled from source, untracked)
+data/raw/
+
+# Notebooks / scratch
+.ipynb_checkpoints/
+scratch/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
